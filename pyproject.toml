@@ -14,3 +14,9 @@ dependencies = []
 
 [tool.setuptools]
 packages = ["forkguard"]
+
+[tool.setuptools.package-data]
+forkguard = ["static/*"]
+
+[project.scripts]
+forkguard = "forkguard.cli:main"

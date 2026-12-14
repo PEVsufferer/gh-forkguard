@@ -1,0 +1,55 @@
+name: forkguard
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"   # weekly lineage scan
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Upstream to scan (owner/repo); defaults to this repository"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -t . -v
+
+  scan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.FORKGUARD_TOKEN || secrets.GITHUB_TOKEN }}
+      # Passed through env, never interpolated into the script, so input cannot inject shell.
+      TARGET: ${{ inputs.repo || github.repository }}
+      FORKGUARD_DB: forkguard.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: forkguard.db
+          key: forkguard-db-${{ github.run_id }}
+          restore-keys: forkguard-db-
+      - run: python -m forkguard scan "$TARGET"
+      - run: python -m forkguard report "$TARGET" -o forkguard-report
+      - run: cat forkguard-report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forkguard-report
+          path: forkguard-report/

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>forkguard</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">forkguard</div>
+  <label class="field">
+    <span class="field-label">Upstream</span>
+    <select id="root" aria-label="Upstream repository"></select>
+  </label>
+  <div class="pills" role="group" aria-label="Filter derivatives">
+    <button type="button" class="pill" data-filter="all" aria-pressed="true">All <span class="num" id="c-all">0</span></button>
+    <button type="button" class="pill" data-filter="hard" aria-pressed="false">Hard forks <span class="num" id="c-hard">0</span></button>
+    <button type="button" class="pill" data-filter="violations" aria-pressed="false">Violations <span class="num" id="c-viol">0</span></button>
+  </div>
+  <div class="spacer"></div>
+  <form id="scan-form" class="job-form">
+    <input id="scan-repo" name="repo" placeholder="owner/repo" aria-label="Repository to scan" required pattern="[\w.\-]+/[\w.\-]+" autocomplete="off">
+    <button type="submit">Scan</button>
+  </form>
+  <form id="trace-form" class="job-form">
+    <input id="trace-up" name="upstream" placeholder="upstream" aria-label="Upstream repository to trace from" required pattern="[\w.\-]+/[\w.\-]+" autocomplete="off">
+    <input id="trace-suspect" name="suspect" placeholder="suspect" aria-label="Suspect repository" required pattern="[\w.\-]+/[\w.\-]+" autocomplete="off">
+    <button type="submit">Trace</button>
+  </form>
+</header>
+
+<main class="stage" id="stage">
+  <svg id="graph" role="group" aria-label="Ancestry tree" xmlns="http://www.w3.org/2000/svg">
+    <g id="viewport"><g id="edges"></g><g id="nodes"></g></g>
+  </svg>
+  <div class="legend" aria-hidden="true">
+    <span><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" class="edge"/></svg>GitHub fork</span>
+    <span><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" class="edge inferred"/></svg>Inferred hard fork</span>
+    <span><i class="dot ok"></i>Compliant</span>
+    <span><i class="dot warn"></i>Unlinked</span>
+    <span><i class="dot bad"></i>Violation</span>
+  </div>
+  <div class="zoom">
+    <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+    <button type="button" id="zoom-out" aria-label="Zoom out">&minus;</button>
+    <button type="button" id="zoom-fit">Fit</button>
+  </div>
+  <p id="empty" class="empty" hidden>No lineage recorded yet. Run <code>python -m forkguard scan owner/repo</code> or use Scan above.</p>
+</main>
+
+<aside id="inspector" class="inspector" aria-labelledby="ins-title" hidden>
+  <div class="ins-head">
+    <div>
+      <div class="ins-kicker" id="ins-kicker"></div>
+      <h2 id="ins-title"></h2>
+    </div>
+    <button type="button" id="ins-close" class="icon-btn" aria-label="Close inspector">&times;</button>
+  </div>
+  <div class="ins-body" id="ins-body"></div>
+</aside>
+
+<footer class="status">
+  <span id="summary"></span>
+  <span class="spacer"></span>
+  <span id="job" role="status" aria-live="polite"></span>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

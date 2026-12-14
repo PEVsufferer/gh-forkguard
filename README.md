@@ -1,9 +1,52 @@
 # gh-forkguard
 
-Detect undeclared forks (ZIP-init hard forks, find-and-replace rebrands) of a repository and audit
-whether they kept its license and attribution. Python 3.12+, standard library only. GPL-3.0-or-later.
+Find undeclared derivatives of a GitHub repository (forks, forks-of-forks, pushed clones, ZIP-init
+hard forks and find-and-replace rebrands), then audit whether they kept the upstream license and
+attribution. Python 3.12+, standard library only, no dependencies. GPL-3.0-or-later.
 
-Phase 1 modules: `forkguard.fingerprint` (0–100 ancestry score, search seeds), `forkguard.compliance`
-(license/attribution audit), `forkguard.store` (SQLite cache).
+## Usage
 
-    python -m unittest discover -s tests -v
+```sh
+export GITHUB_TOKEN=ghp_...                          # code search needs a token
+python -m forkguard scan owner/repo                  # fork network + code/repo search
+python -m forkguard trace owner/upstream owner/suspect
+python -m forkguard report [owner/repo] [--format md|json|notice] [-o outdir]
+python -m forkguard ui [--port 8765] [--no-open]     # local dashboard
+```
+
+State lives in a SQLite file (`--db`, default `forkguard.db`, or `FORKGUARD_DB`). Re-runs revalidate
+API responses with `If-None-Match`, so unchanged data costs no rate limit. Blobs are cached by SHA,
+which means a fork's unchanged files are downloaded once.
+
+`report -o DIR` writes `report.md`, `report.json` and `notices/<owner>__<repo>.txt`, one plain-text
+compliance notice for each repository with violations.
+
+## How it decides
+
+| Signal | Module |
+|---|---|
+| Shared commit or root-tree SHA → 100 | `fingerprint.score` |
+| Byte-identical files, weighted by size × entropy, boilerplate ignored | `fingerprint.exact_overlap` |
+| Token-normalized k-gram winnowing (Python, C/C++, JS/TS, Rust); survives renames, reformatting and comment stripping | `fingerprint.winnow_overlap` |
+| Directory/file topology | `fingerprint.topology_similarity` |
+| LICENSE removed/altered/relicensed, manifest license and authors, stripped copyright headers, missing attribution | `compliance.audit` |
+
+Derivative types: `fork` (GitHub fork network), `detached` (shares git history but isn't linked),
+`zip-init` (mostly byte-identical files, fresh history) and `rebrand` (matches only after normalization).
+
+## Dashboard
+
+`python -m forkguard ui` serves a local workbench on 127.0.0.1. It shows an ancestry tree you can
+pan and zoom: solid edges are GitHub forks and dashed edges are inferred hard forks. You can filter
+by All, Hard forks or Violations. Each node opens an inspector with matched file SHA-256s, the
+similarity breakdown, a license diff, the findings and a copyable compliance notice. You can start
+scans and traces from the header. Job endpoints accept only same-host JSON requests.
+
+## Development
+
+```sh
+python -m unittest discover -s tests -t .
+```
+
+The tests use an in-memory GitHub fake (`tests/fakegh.py`) and make no network calls.
+`.github/workflows/forkguard.yml` runs the tests and a weekly scan that uploads the report.

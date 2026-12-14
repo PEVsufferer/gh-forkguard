@@ -115,6 +115,14 @@ class Store:
         return [(r["child"], r["score"]) for r in self.db.execute(
             "SELECT child, score FROM lineage WHERE parent=? AND score>=? ORDER BY score DESC", (parent, min_score))]
 
+    def get_edge(self, parent: str, child: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM lineage WHERE parent=? AND child=?", (parent, child)).fetchone()
+        return {**dict(r), "evidence": json.loads(r["evidence"])} if r else None
+
+    def all_edges(self) -> list[dict]:
+        return [{**dict(r), "evidence": json.loads(r["evidence"])}
+                for r in self.db.execute("SELECT * FROM lineage ORDER BY parent, score DESC, child")]
+
     def parents(self, child: str) -> list[tuple[str, int]]:
         return [(r["parent"], r["score"]) for r in self.db.execute(
             "SELECT parent, score FROM lineage WHERE child=? ORDER BY score DESC", (child,))]
@@ -130,6 +138,10 @@ class Store:
     def audits(self, repo: str) -> list[dict]:
         return [{**dict(r), "findings": json.loads(r["findings"])} for r in self.db.execute(
             "SELECT * FROM audits WHERE repo=? ORDER BY created_at DESC, id DESC", (repo,))]
+
+
+    def latest_audit(self, repo: str, upstream: str) -> dict | None:
+        return next((a for a in self.audits(repo) if a["upstream"] == upstream), None)
 
 
 def _chunks(xs: list, n: int):
