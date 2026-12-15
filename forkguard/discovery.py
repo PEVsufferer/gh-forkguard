@@ -67,7 +67,8 @@ def search_candidates(gh: GitHub, upstream: str, up_dir: Path, known: set[str],
             hits[r["full_name"]] += 1
     except GitHubError as e:
         log(f"repo search skipped: {e}")
-    return [r for r, _ in hits.most_common() if r != upstream and r not in known]
+    # The owner's other repos may reuse their own code legitimately; they are not license violations.
+    return [r for r, _ in hits.most_common() if r.split("/")[0].lower() != owner.lower() and r not in known]
 
 
 def classify(in_network: bool, shared_history: bool, s: fp.Score) -> str:

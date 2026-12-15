@@ -128,6 +128,17 @@ class GitHubClientTests(unittest.TestCase):
         self.assertFalse((tmp / "dl" / "node_modules").exists())
         self.assertTrue((tmp / "dl" / "LICENSE").exists())
 
+    def test_download_budget_prefers_source(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        data = [{"path": f"data/run{i}.csv", "type": "blob", "sha": f"{i:040d}", "size": 400} for i in range(50)]
+        self.fake.repos["janedoe/acmecalc"]["extra_tree"] = data
+        n = len(self.fake.requests)
+        self.gh.download("janedoe/acmecalc", tmp / "dl", max_total=10_000)
+        self.assertTrue((tmp / "dl/acmecalc/ledger.py").exists())
+        self.assertFalse((tmp / "dl/data").exists())
+        self.assertFalse(any("/git/blobs/0000" in u for u, _ in self.fake.requests[n:]))
+
     def test_helpers(self):
         self.assertEqual(parse_link('<https://a/x?page=2>; rel="next", <https://a/x?page=9>; rel="last"'),
                          {"next": "https://a/x?page=2", "last": "https://a/x?page=9"})

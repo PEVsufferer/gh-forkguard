@@ -336,6 +336,18 @@ class PacerTests(unittest.TestCase):
         self.gh(pacer).search_code('"b"')
         self.assertEqual(self.clock.sleeps, [6.5])
 
+    def test_search_skips_upstream_owners_own_repos(self):
+        class Stub:
+            def search_code(self, q):
+                return [{"repository": {"full_name": n}} for n in ("JaneDoe/other", "evil/copy", "janedoe/acmecalc")]
+            def search_repos(self, q):
+                return [{"full_name": "janedoe/acmecalc-docs"}, {"full_name": "known/fork"}]
+        up = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, up, True)
+        write(up, {"calc.py": "def compound_interest_schedule(principal_amount):\n    return principal_amount\n"})
+        got = discovery.search_candidates(Stub(), "janedoe/acmecalc", up, known={"known/fork"})
+        self.assertEqual(got, ["evil/copy"])
+
     def test_discovery_uses_grouped_paced_queries(self):
         fake = FakeGitHub(world())
         pacer = Pacer(CODE_SEARCH_INTERVAL)

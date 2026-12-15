@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .fingerprint import SKIP_DIRS
+from .fingerprint import LANG_BY_EXT, SKIP_DIRS
 from .store import Store
 
 API = "https://api.github.com"
@@ -186,18 +186,25 @@ class GitHub:
     def search_repos(self, query: str, max_pages: int = 1) -> list[dict]:
         return list(self.paginate("/search/repositories", max_pages, q=query))
 
-    def download(self, full: str, dest: str | Path, max_files: int = 3000, max_bytes: int = 1 << 20) -> Path:
-        """Write the default branch's files (skipping vendored dirs and large blobs) under dest."""
+    def download(self, full: str, dest: str | Path, max_files: int = 3000, max_bytes: int = 512 << 10,
+                 max_total: int = 48 << 20) -> Path:
+        """Write the default branch's files (skipping vendored dirs and large blobs) under dest.
+
+        Source files are fetched first, so a repo full of data files spends its byte budget on code."""
         meta = self.repo(full)
         tree = self.tree(full, meta.get("default_branch") or "HEAD")
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
-        n = 0
-        for e in tree.get("tree", []):
+        n = total = 0
+        entries = sorted(tree.get("tree", []), key=lambda e: Path(str(e.get("path", ""))).suffix.lower() not in LANG_BY_EXT)
+        for e in entries:
             rel = safe_relpath(e.get("path", ""))
             if (e.get("type") != "blob" or rel is None or e.get("size", 0) > max_bytes
                     or SKIP_DIRS.intersection(rel.split("/"))):
                 continue
+            total += e.get("size", 0)
+            if total > max_total:
+                break  # shortcut: remaining (non-source) files are skipped, raise max_total for full coverage
             p = dest / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(self.blob(full, e["sha"]))
