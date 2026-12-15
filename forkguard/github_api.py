@@ -3,22 +3,31 @@
 from __future__ import annotations
 
 import base64
+import errno
+import hashlib
+import http.client
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
+from .compliance import LICENSE_FILE
 from .fingerprint import LANG_BY_EXT, SKIP_DIRS
 from .store import Store
 
 API = "https://api.github.com"
 MAX_BACKOFF = 900
+SOCKET_TIMEOUT = 15  # seconds for connect and for each read
+ZIP_MIN_BLOBS = 10  # up to this many uncached files, single blob requests beat fetching the whole archive
 CODE_SEARCH_INTERVAL = 6.5  # authenticated /search/code allows 10 requests/minute
 
 
@@ -43,12 +52,17 @@ CODE_SEARCH_PACER = Pacer(CODE_SEARCH_INTERVAL)
 
 class GitHubError(Exception):
     def __init__(self, status: int, message: str):
-        super().__init__(f"GitHub API {status}: {message[:200]}")
+        # status 0: no HTTP answer (network error or our own download limit)
+        super().__init__(f"GitHub API {status}: {message[:200]}" if status else message[:200])
         self.status = status
 
 
 def parse_link(header: str | None) -> dict[str, str]:
     return {rel: url for url, rel in re.findall(r'<([^>]+)>;\s*rel="(\w+)"', header or "")}
+
+
+def git_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 def safe_relpath(path: str) -> str | None:
@@ -67,6 +81,7 @@ class GitHub:
         self.store, self.base = store, base.rstrip("/")
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN")
         self.opener, self.sleep, self.now, self.max_retries = opener, sleep, now, max_retries
+        self.deadline = float("inf")  # time.monotonic() value set by download()
         self.code_search_pacer = code_search_pacer or CODE_SEARCH_PACER
 
     # --- transport ---
@@ -88,21 +103,35 @@ class GitHub:
             return min(2 ** attempt, 30)
         return None
 
-    def request(self, url: str, etag: str | None = None) -> tuple[int, dict, bytes]:
-        """GET with retries. Returns (status, lowercased headers, body); status 304 means cache is fresh."""
+    def _read(self, r: IO[bytes]) -> bytes:
+        # read1 returns after one recv, so a trickling body can't outlast the deadline
+        chunks = []
+        while chunk := r.read1(1 << 16):
+            chunks.append(chunk)
+            if time.monotonic() > self.deadline:
+                raise GitHubError(0, "response still incomplete at the download deadline")
+        if getattr(r, "length", 0):  # unlike read(), read1() does not report a body cut short
+            raise http.client.IncompleteRead(b"", r.length)
+        return b"".join(chunks)
+
+    def request(self, url: str, etag: str | None = None, read=None) -> tuple[int, dict, Any]:
+        """GET with retries. Returns (status, lowercased headers, read(response)); status 304 means cache is fresh."""
         hdrs = {"Accept": "application/vnd.github+json", "User-Agent": "gh-forkguard",
                 "X-GitHub-Api-Version": "2022-11-28"}
-        if self.token:
-            hdrs["Authorization"] = f"Bearer {self.token}"
         if etag:
             hdrs["If-None-Match"] = etag
         paced = urllib.parse.urlsplit(url).path.endswith("/search/code")
         for attempt in range(self.max_retries + 1):
             if paced:  # every attempt counts against the limit, retries included
                 self.code_search_pacer.wait(self.now, self.sleep)
+            req = urllib.request.Request(url, headers=hdrs)
+            if self.token:
+                # urllib resends normal headers to redirect targets: keep the token off other hosts
+                put = req.add_unredirected_header if "/zipball/" in url else req.add_header
+                put("Authorization", f"Bearer {self.token}")
             try:
-                with self.opener(urllib.request.Request(url, headers=hdrs), timeout=30) as r:
-                    return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+                with self.opener(req, timeout=SOCKET_TIMEOUT) as r:
+                    return r.status, {k.lower(): v for k, v in r.headers.items()}, (read or self._read)(r)
             except urllib.error.HTTPError as e:
                 try:
                     h = {k.lower(): v for k, v in (e.headers or {}).items()}
@@ -114,7 +143,11 @@ class GitHub:
                 wait = self._backoff(e.code, h, body, attempt)
                 if wait is None or attempt == self.max_retries:
                     raise GitHubError(e.code, body) from None
+                if time.monotonic() + wait > self.deadline:
+                    raise GitHubError(e.code, f"rate limited for {wait:.0f}s, past the download deadline") from None
                 self.sleep(wait)
+            except (OSError, http.client.HTTPException) as e:  # timeouts, resets, DNS, truncated bodies
+                raise GitHubError(0, f"network error: {e or type(e).__name__}") from e
         raise AssertionError("unreachable")
 
     def get_page(self, path: str, **params) -> tuple[Any, dict[str, str]]:
@@ -186,18 +219,65 @@ class GitHub:
     def search_repos(self, query: str, max_pages: int = 1) -> list[dict]:
         return list(self.paginate("/search/repositories", max_pages, q=query))
 
+    def _cache_zipball(self, full: str, ref: str, wanted: dict[str, str], max_bytes: int, max_total: int) -> None:
+        """Fill the blob cache for wanted {path: blob sha} from one archive request.
+
+        Best effort: whatever the archive can't supply (too big, broken, export-ignored) is left to blob().
+        Archive names are only looked up, never used as output paths."""
+        def save(r: IO[bytes]) -> bool:
+            n = 0
+            while chunk := r.read1(1 << 16):
+                n += len(chunk)
+                if n > max_total or time.monotonic() > self.deadline:
+                    return False
+                f.write(chunk)
+            return True
+
+        with tempfile.TemporaryFile() as f:
+            try:
+                if not self.request(self._url(f"/repos/{full}/zipball/{urllib.parse.quote(ref)}"), read=save)[2]:
+                    return
+                with zipfile.ZipFile(f) as z:
+                    for info in z.infolist():
+                        sha = wanted.get(info.filename.partition("/")[2])  # drop the owner-repo-sha/ prefix
+                        if sha is None:
+                            continue
+                        with z.open(info) as m:
+                            data = m.read(max_bytes + 1)
+                        # .gitattributes eol=crlf rewrites line endings in archives, so try the LF form too
+                        for d in (data, data.replace(b"\r\n", b"\n")):
+                            if git_sha(d) == sha:
+                                self.store.put_http(f"blob:{sha}", sha, base64.b64encode(d).decode())
+                                break
+            except (GitHubError, OSError, EOFError, zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError):
+                return
+
     def download(self, full: str, dest: str | Path, max_files: int = 3000, max_bytes: int = 512 << 10,
-                 max_total: int = 48 << 20) -> Path:
+                 max_total: int = 48 << 20, max_seconds: float = float("inf")) -> Path:
         """Write the default branch's files (skipping vendored dirs and large blobs) under dest.
 
-        Source files are fetched first, so a repo full of data files spends its byte budget on code."""
+        License and source files come first, so a repo full of data files spends its budget on those.
+        The tree picks the files; their content comes from the blob cache, one zipball, or single blobs.
+        Raises GitHubError once max_seconds have passed; blobs fetched so far stay cached for the next run."""
+        self.deadline = time.monotonic() + max_seconds
+        try:
+            return self._download(full, Path(dest), max_files, max_bytes, max_total)
+        finally:
+            self.deadline = float("inf")
+
+    def _download(self, full: str, dest: Path, max_files: int, max_bytes: int, max_total: int) -> Path:
         meta = self.repo(full)
-        tree = self.tree(full, meta.get("default_branch") or "HEAD")
-        dest = Path(dest)
+        ref = meta.get("default_branch") or "HEAD"
+        tree = self.tree(full, ref)
         dest.mkdir(parents=True, exist_ok=True)
-        n = total = 0
-        entries = sorted(tree.get("tree", []), key=lambda e: Path(str(e.get("path", ""))).suffix.lower() not in LANG_BY_EXT)
-        for e in entries:
+        total = 0
+
+        def priority(e: dict) -> int:
+            path = str(e.get("path", ""))
+            return 0 if LICENSE_FILE.match(path) else 1 if Path(path).suffix.lower() in LANG_BY_EXT else 2
+
+        files: dict[str, str] = {}
+        for e in sorted(tree.get("tree", []), key=priority):
             rel = safe_relpath(e.get("path", ""))
             if (e.get("type") != "blob" or rel is None or e.get("size", 0) > max_bytes
                     or SKIP_DIRS.intersection(rel.split("/"))):
@@ -205,10 +285,21 @@ class GitHub:
             total += e.get("size", 0)
             if total > max_total:
                 break  # shortcut: remaining (non-source) files are skipped, raise max_total for full coverage
-            p = dest / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(self.blob(full, e["sha"]))
-            n += 1
-            if n >= max_files:
+            files[rel] = e["sha"]
+            if len(files) >= max_files:
                 break  # shortcut: huge repos are sampled by tree order, raise max_files for full coverage
+        missing = {rel: sha for rel, sha in files.items() if not self.store.get_http(f"blob:{sha}")}
+        if len(missing) > ZIP_MIN_BLOBS:
+            self._cache_zipball(meta.get("full_name") or full, ref, missing, max_bytes, max_total)
+        for i, (rel, sha) in enumerate(files.items()):
+            if time.monotonic() > self.deadline:
+                raise GitHubError(0, f"download hit its time limit with {i} of {len(files)} files")
+            data = self.blob(full, sha)
+            p = dest / rel
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            except OSError as e:  # a name this OS can't hold, e.g. PLUGINS next to plugins/ on Windows
+                if e.errno == errno.ENOSPC:
+                    raise
         return dest

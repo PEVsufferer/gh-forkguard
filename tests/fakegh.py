@@ -8,6 +8,7 @@ import json
 import re
 import urllib.error
 import urllib.parse
+import zipfile
 
 from tests.fixtures import UNRELATED, UPSTREAM, rebrand
 
@@ -20,10 +21,9 @@ def git_blob_sha(data: bytes) -> str:
 
 class Resp:
     def __init__(self, status, headers, body):
-        self.status, self.headers, self._body = status, headers, body
-
-    def read(self):
-        return self._body
+        self.status, self.headers = status, headers
+        buf = io.BytesIO(body)
+        self.read, self.read1 = buf.read, buf.read1
 
     def __enter__(self):
         return self
@@ -57,7 +57,7 @@ class FakeGitHub:
         status, data, extra = self.route(u.path.split("/")[1:], q, u.path)
         if status != 200:
             raise urllib.error.HTTPError(url, status, "err", _headers({}), io.BytesIO(json.dumps(data).encode()))
-        body = json.dumps(data).encode()
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
         etag = '"%s"' % hashlib.md5(body).hexdigest()
         if hdrs.get("if-none-match") == etag:
             self.not_modified += 1
@@ -116,6 +116,12 @@ class FakeGitHub:
             tree = [{"path": p, "type": "blob", "sha": git_blob_sha(t.encode()), "size": len(t.encode())}
                     for p, t in r["files"].items()] + r.get("extra_tree", [])
             return 200, {"sha": "tree", "tree": tree, "truncated": False}, {}
+        if rest[:1] == ["zipball"]:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for p, t in {**r["files"], **r.get("zip_extra", {})}.items():
+                    z.writestr(f"{full.replace('/', '-')}-abc1234/{p}", t)
+            return 200, buf.getvalue(), {}
         if rest[:2] == ["git", "blobs"]:
             for t in r["files"].values():
                 if git_blob_sha(t.encode()) == rest[2]:

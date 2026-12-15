@@ -71,7 +71,24 @@ class DiscoveryTests(TmpDB):
         with Store(self.db) as st:
             res = discovery.scan(factory_for(fake)(st), st, UP, log=logs.append)
         self.assertTrue(any("code search skipped" in l for l in logs))
+        self.assertIn("  [1/2] checking alice/acmecalc...", logs)
+        self.assertTrue(any(l.endswith("checking zipper/acmecalc-copy...") for l in logs), logs)
         self.assertIn("zipper/acmecalc-copy", {r["repo"] for r in res})  # still found by repo search
+
+    def test_stalled_candidate_is_skipped_and_the_scan_goes_on(self):
+        fake = FakeGitHub(world())
+
+        def opener(req, timeout=None):
+            if "/evilcorp/zencalc/git/" in req.full_url:
+                raise TimeoutError("timed out")
+            return fake(req, timeout)
+
+        logs = []
+        with Store(self.db) as st:
+            res = discovery.scan(factory_for(opener)(st), st, UP, log=logs.append)
+            self.assertIn(UP, st.scanned())
+        self.assertTrue(any("evilcorp/zencalc: skipped" in l and "timed out" in l for l in logs), logs)
+        self.assertEqual(len(res), 4)
 
 
 class ReportCliTests(TmpDB):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import sys
@@ -53,7 +54,8 @@ def main(argv: list[str] | None = None, github_factory=None) -> int:
         return ui.serve(args.db, args.host, args.port, open_browser=not args.no_open, github_factory=factory)
     with Store(args.db) as st:
         if args.cmd == "scan":
-            res = discovery.scan(factory(st), st, args.repo, args.depth, not args.no_search, args.max_candidates)
+            res = discovery.scan(factory(st), st, args.repo, args.depth, not args.no_search, args.max_candidates,
+                                 log=functools.partial(print, flush=True))
             print(f"{len(res)} derivatives recorded, {sum(r['violations'] > 0 for r in res)} with violations")
         elif args.cmd == "trace":
             r = discovery.trace(factory(st), st, args.upstream, args.suspect)

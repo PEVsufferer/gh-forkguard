@@ -134,10 +134,119 @@ class GitHubClientTests(unittest.TestCase):
         data = [{"path": f"data/run{i}.csv", "type": "blob", "sha": f"{i:040d}", "size": 400} for i in range(50)]
         self.fake.repos["janedoe/acmecalc"]["extra_tree"] = data
         n = len(self.fake.requests)
-        self.gh.download("janedoe/acmecalc", tmp / "dl", max_total=10_000)
+        budget = sum(len(t.encode()) for t in self.fake.repos["janedoe/acmecalc"]["files"].values())
+        self.gh.download("janedoe/acmecalc", tmp / "dl", max_total=budget)
         self.assertTrue((tmp / "dl/acmecalc/ledger.py").exists())
         self.assertFalse((tmp / "dl/data").exists())
         self.assertFalse(any("/git/blobs/0000" in u for u, _ in self.fake.requests[n:]))
+
+    def big_repo(self, **extra):
+        """A repo with enough uncached files for the zipball path; returns (download dir, requested URLs since)."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        files = {"LICENSE": "GPL text\n", **{f"src/m{i}.py": f"value_{i} = {i}\n" * 50 for i in range(30)}}
+        self.fake.repos["big/repo"] = {"files": files, "commits": [], **extra}
+        return tmp / "dl", lambda: [u for u, _ in self.fake.requests]
+
+    def test_download_uses_one_zipball_then_the_blob_cache(self):
+        dl, urls = self.big_repo()
+        self.gh.download("big/repo", dl)
+        self.assertEqual((dl / "src/m7.py").read_bytes(), b"value_7 = 7\n" * 50)  # archive prefix dropped
+        self.assertEqual(sorted(p.name for p in dl.iterdir()), ["LICENSE", "src"])
+        self.assertEqual(sum("/zipball/main" in u for u in urls()), 1)
+        self.assertFalse(any("/git/blobs/" in u for u in urls()))
+        self.gh.download("big/repo", dl.with_name("again"))  # all cached: no second archive
+        self.assertEqual(sum("/zipball/" in u for u in urls()), 1)
+
+    def test_zipball_members_never_escape_or_replace_tree_files(self):
+        dl, _ = self.big_repo(zip_extra={"../../escape.txt": "x", "/abs.txt": "x", "C:/win.txt": "x",
+                                         "not/in/tree.py": "x", "src/m1.py": "tampered\n"})
+        self.gh.download("big/repo", dl)
+        self.assertEqual(sorted(p.relative_to(dl.parent).as_posix() for p in dl.parent.rglob("*") if p.is_file()),
+                         sorted(f"dl/{p}" for p in self.fake.repos["big/repo"]["files"]))
+        self.assertEqual((dl / "src/m1.py").read_bytes(), b"value_1 = 1\n" * 50)  # SHA mismatch: refetched as a blob
+
+    def test_zipball_crlf_conversion_is_undone(self):
+        dl, urls = self.big_repo(zip_extra={f"src/m{i}.py": f"value_{i} = {i}\r\n" * 50 for i in range(30)})
+        self.gh.download("big/repo", dl)
+        self.assertEqual((dl / "src/m7.py").read_bytes(), b"value_7 = 7\n" * 50)
+        self.assertFalse(any("/git/blobs/" in u for u in urls()))
+
+    def test_zipball_stream_stops_at_the_cap_and_falls_back_to_blobs(self):
+        class Endless:
+            status, headers, sent = 200, {}, 0
+            __enter__, __exit__ = lambda s: s, lambda s, *a: None
+
+            def read1(self, n):
+                self.sent += n
+                return b"x" * n
+
+        dl, urls = self.big_repo()
+        stream = Endless()
+        self.gh.opener = lambda req, timeout=None: stream if "/zipball/" in req.full_url else self.fake(req, timeout)
+        self.gh.download("big/repo", dl, max_total=1 << 20)
+        self.assertLessEqual(stream.sent, (1 << 20) + (1 << 16))
+        self.assertEqual(len(list((dl / "src").iterdir())), 30)
+        self.assertEqual(sum("/git/blobs/" in u for u in urls()), 31)
+
+    def test_socket_timeout_is_set_and_becomes_a_github_error(self):
+        seen = []
+
+        def opener(req, timeout=None):
+            seen.append(timeout)
+            raise TimeoutError("timed out")
+
+        self.gh.opener = opener
+        with self.assertRaisesRegex(GitHubError, "timed out"):
+            self.gh.repo("big/repo")
+        self.assertEqual(seen, [15])
+
+    def test_unwritable_file_name_skips_only_that_file(self):
+        dl, _ = self.big_repo()
+        self.fake.repos["big/repo"]["files"]["src"] = "a file where a directory already is"
+        self.gh.download("big/repo", dl)
+        self.assertEqual(len(list((dl / "src").iterdir())), 30)
+
+    def test_truncated_body_is_a_network_error(self):
+        short = ok({"id": 1})
+        short.length = 5  # bytes http.client still expected when the connection closed
+        self.gh.opener = Scripted(short)
+        with self.assertRaisesRegex(GitHubError, "network error"):
+            self.gh.repo("big/repo")
+
+    def test_download_gives_up_at_the_deadline(self):
+        dl, _ = self.big_repo()
+        with self.assertRaisesRegex(GitHubError, "deadline|time limit"):
+            self.gh.download("big/repo", dl, max_seconds=-1)
+
+    def test_deadline_covers_rate_limit_waits_and_trickling_bodies(self):
+        class Trickle(Resp):
+            def __init__(self):
+                super().__init__(200, {}, b"")
+                self.read1 = lambda n: b"x"  # never ends
+
+        self.gh.opener = Scripted(http_error(429, {"Retry-After": "90"}), Trickle())
+        for _ in range(2):
+            with self.assertRaisesRegex(GitHubError, "deadline"):
+                self.gh.download("big/repo", "unused", max_seconds=0.05)
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(self.gh.deadline, float("inf"))  # later requests may wait again
+
+    def test_zipball_redirect_does_not_carry_the_token(self):
+        seen = []
+        self.gh.opener = lambda req, timeout=None: (seen.append(req), self.fake(req, timeout))[1]
+        dl, _ = self.big_repo()
+        self.gh.download("big/repo", dl)
+        req = next(r for r in seen if "/zipball/" in r.full_url)
+        self.assertEqual(req.get_header("Authorization"), "Bearer tok")
+        self.assertNotIn("Authorization", req.headers)  # .headers is what urllib copies onto redirects
+
+    def test_download_limits_keep_the_license(self):
+        dl, _ = self.big_repo()
+        files = self.fake.repos["big/repo"]["files"]
+        files["LICENSE"] = files.pop("LICENSE")  # last in tree order
+        self.gh.download("big/repo", dl, max_files=5)
+        self.assertTrue((dl / "LICENSE").exists())
 
     def test_helpers(self):
         self.assertEqual(parse_link('<https://a/x?page=2>; rel="next", <https://a/x?page=9>; rel="last"'),

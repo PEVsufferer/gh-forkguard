@@ -40,6 +40,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         if str(path) != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")  # no fsync per cached blob; WAL stays consistent
         self.db.executescript(SCHEMA)
 
     def close(self):

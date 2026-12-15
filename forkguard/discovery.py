@@ -12,6 +12,7 @@ from .github_api import GitHub, GitHubError
 from .store import Store
 
 MIN_SCORE = 40       # inferred (non-network) candidates below this are not recorded
+CANDIDATE_SECONDS = 60  # a scan skips candidates that take longer to download; trace has no limit
 MAX_MATCHED = 200    # matched-file rows kept per edge
 
 
@@ -80,12 +81,13 @@ def classify(in_network: bool, shared_history: bool, s: fp.Score) -> str:
 
 
 def evaluate(gh: GitHub, store: Store, upstream: str, up_dir: Path, up_fp: fp.RepoFP, candidate: str,
-             workdir: Path, parent: str | None = None, in_network: bool = False) -> dict | None:
+             workdir: Path, parent: str | None = None, in_network: bool = False,
+             max_seconds: float = float("inf")) -> dict | None:
     """Score + audit one candidate against the upstream; records the lineage edge and audit."""
     commits, roots = gh.history(candidate)
     # History overlap is checked against the cache first: a shared commit settles ancestry before any download.
     shared = upstream in store.repos_sharing_history(fp.RepoFP(commits=commits, root_trees=roots))
-    cand_dir = gh.download(candidate, _slug_dir(workdir, candidate))
+    cand_dir = gh.download(candidate, _slug_dir(workdir, candidate), max_seconds=max_seconds)
     cand_fp = fp.fingerprint_dir(cand_dir, commits, roots)
     store.put_fingerprint(candidate, cand_fp)
     s = fp.score(up_fp, cand_fp)
@@ -120,14 +122,16 @@ def scan(gh: GitHub, store: Store, upstream: str, depth: int = 3, search: bool =
         up_dir, up_fp = materialize(gh, store, upstream, work)
         network = crawl_forks(gh, upstream, depth)
         log(f"{upstream}: {len(network)} forks in network")
-        for parent, child in network:
+        for i, (parent, child) in enumerate(network, 1):
+            log(f"  [{i}/{len(network)}] checking {child}...")
             if r := _safe_eval(gh, store, upstream, up_dir, up_fp, child, work, parent, True, log):
                 results.append(r)
         if search:
             known = {c for _, c in network}
             cands = search_candidates(gh, upstream, up_dir, known, log=log)[:max_candidates]
             log(f"{upstream}: {len(cands)} search candidates")
-            for c in cands:
+            for i, c in enumerate(cands, 1):
+                log(f"  [{i}/{len(cands)}] checking {c}...")
                 if r := _safe_eval(gh, store, upstream, up_dir, up_fp, c, work, None, False, log):
                     results.append(r)
     store.add_audit(upstream, upstream, None, [])  # marks the scan done, so clean upstreams still get a report
@@ -147,10 +151,10 @@ def trace(gh: GitHub, store: Store, upstream: str, suspect: str) -> dict | None:
 
 def _safe_eval(gh, store, upstream, up_dir, up_fp, cand, work, parent, in_net, log):
     try:
-        r = evaluate(gh, store, upstream, up_dir, up_fp, cand, work, parent, in_net)
+        r = evaluate(gh, store, upstream, up_dir, up_fp, cand, work, parent, in_net, CANDIDATE_SECONDS)
         if r:
             log(f"  {r['repo']}: {r['score']}% {r['type']}, {r['violations']} violation(s)")
         return r
-    except GitHubError as e:  # one broken/deleted repo must not abort the whole scan
+    except (GitHubError, OSError) as e:  # one broken/deleted/slow repo, or a file name this OS refuses, must not abort the whole scan
         log(f"  {cand}: skipped ({e})")
         return None
