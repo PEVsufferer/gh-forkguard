@@ -21,8 +21,8 @@ jobs:
       matrix:
         python: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -t . -v
@@ -37,11 +37,11 @@ jobs:
       TARGET: ${{ inputs.repo || github.repository }}
       FORKGUARD_DB: forkguard.db
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: forkguard.db
           key: forkguard-db-${{ github.run_id }}
@@ -49,7 +49,7 @@ jobs:
       - run: python -m forkguard scan "$TARGET"
       - run: python -m forkguard report "$TARGET" -o forkguard-report
       - run: cat forkguard-report/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: forkguard-report
           path: forkguard-report/

@@ -91,10 +91,10 @@ class FakeGitHub:
         if parts[0] == "search":
             self.search_queries.append(q["q"])
             needle = q["q"].split(" in:")[0].strip('"').lower()
-            if parts[1] == "code":  # '"a" OR "b"': a hit on any quoted term
+            if parts[1] == "code":  # like the live API: OR is not honoured, one file must hold every quoted term
                 terms = [t.lower() for t in re.findall(r'"([^"]+)"', q["q"])] or [needle]
                 hits = [{"repository": {"full_name": f}} for f, r in self.repos.items()
-                        if any(n in t.lower() for t in r["files"].values() for n in terms)]
+                        if any(all(n in t.lower() for n in terms) for t in r["files"].values())]
             else:
                 hits = [self.meta(f) for f, r in self.repos.items() if needle in f.lower() and not r.get("fork_of")]
             return 200, {"total_count": len(hits), "items": hits}, {}

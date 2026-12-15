@@ -15,9 +15,10 @@ python -m forkguard ui [--port 8765] [--no-open]     # local dashboard
 ```
 
 State lives in a SQLite file (`--db`, default `forkguard.db`, or `FORKGUARD_DB`). Re-runs revalidate
-API responses with `If-None-Match`, so unchanged data costs no rate limit. Code search groups
-distinctive upstream seeds into a few OR queries spaced 6.5 s apart, which stays under GitHub's
-limit of 10 code searches per minute. Blobs are cached by SHA,
+API responses with `If-None-Match`, so unchanged data costs no rate limit. Code search sends up
+to 8 distinctive upstream strings or identifiers, one per query and 6.5 s apart, which stays under
+GitHub's limit of 10 code searches per minute. It only covers repositories GitHub has indexed, so no
+hits is not proof that no copy exists; use `trace` to check a specific suspect. Blobs are cached by SHA,
 which means a fork's unchanged files are downloaded once.
 
 `report -o DIR` writes `report.md`, `report.json` and `notices/<owner>__<repo>.txt`, one plain-text

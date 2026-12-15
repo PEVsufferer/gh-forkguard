@@ -248,16 +248,20 @@ def extract_seeds(root: str | Path, limit: int = 20, exclude: tuple[str, ...] = 
     Seeds appearing in many files are generic; `exclude` drops seeds containing e.g. the project name,
     which a rebrander would replace.
     """
-    str_re = re.compile(r"\"((?:\\.|[^\"\\\n]){12,120})\"|'((?:\\.|[^'\\\n]){12,120})'")
-    id_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{9,}\b")
+    body_re = re.compile(r"[^\"'`]*([\"'`])(.{12,120})\1#*")
     all_kw = set().union(*KEYWORDS.values())
     seen: Counter[str] = Counter()
     for _, p in iter_files(root):
-        if p.suffix.lower() not in LANG_BY_EXT:
+        if not (lang := LANG_BY_EXT.get(p.suffix.lower())):
             continue
-        text = p.read_text("utf-8", "replace")
-        found = {a or b for a, b in str_re.findall(text)} | set(id_re.findall(text)) - all_kw
-        seen.update(found)
+        found = set()
+        # Lexed, not regex-scanned: a stray quote in a comment would turn the code between strings into seeds.
+        for m in _LEXERS[lang].finditer(p.read_text("utf-8", "replace")):
+            if m.lastgroup == "id" and len(m["id"]) >= 10:
+                found.add(m["id"])
+            elif m.lastgroup == "str" and (b := body_re.fullmatch(m["str"])):
+                found.add(b[2])
+        seen.update(found - all_kw)
     excl = [x.lower() for x in exclude if x]
 
     def rank(s: str) -> float:
@@ -280,37 +284,28 @@ GENERIC_SEEDS = {g.lower() for g in dir(builtins) if len(g) >= 10} | set("""
     emplace_back nullptr_t uint32_t uint64_t int32_t int64_t
     """.split())
 SEARCH_MAX_LEN = 256   # GitHub search: query length limit
-SEARCH_MAX_OPS = 5     # GitHub search: at most five AND/OR/NOT operators
 
 
 def _squash(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
-def build_search_queries(seeds: list[str], exclude: tuple[str, ...] = (), max_queries: int = 3) -> list[str]:
-    """Group extract_seeds() output into OR-ed /search/code queries within GitHub's query limits.
+def build_search_queries(seeds: list[str], exclude: tuple[str, ...] = (), max_queries: int = 8) -> list[str]:
+    """Turn extract_seeds() output into /search/code queries, one quoted seed each.
 
-    Drops generic tokens and anything containing an excluded name (owner, project) in any
-    spelling ("acme-calc", "AcmeCalc", "acme_calc"), because a rebrander would have replaced those.
+    One seed per query because the REST endpoint does not honour OR: `"a" OR "b"` only matches files
+    containing both. Drops generic tokens and anything containing an excluded name (owner, project) in
+    any spelling ("acme-calc", "AcmeCalc", "acme_calc"), because a rebrander would have replaced those.
     """
     excl = [x for x in map(_squash, exclude) if len(x) >= 3]
-    terms = []
+    queries: list[str] = []
     for seed in seeds:
         t = " ".join(seed.split())
         if ('"' in t or "\\" in t or t.lower() in GENERIC_SEEDS or len(_squash(t)) < 8
                 or any(x in _squash(t) for x in excl) or len(t) + 2 > SEARCH_MAX_LEN):
             continue
-        terms.append(f'"{t}"')
-    queries: list[list[str]] = []
-    for t in terms:
-        q = queries[-1] if queries else None
-        if q is None or len(q) > SEARCH_MAX_OPS or len(" OR ".join(q + [t])) > SEARCH_MAX_LEN:
-            if len(queries) == max_queries:
-                break
-            queries.append([t])
-        else:
-            q.append(t)
-    return [" OR ".join(q) for q in queries]
+        queries.append(f'"{t}"')
+    return queries[:max_queries]
 
 
 def pack_winnow(h: set[int]) -> bytes:

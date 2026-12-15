@@ -48,10 +48,10 @@ def crawl_forks(gh: GitHub, full: str, max_depth: int = 3, limit: int = 500) -> 
 
 
 def search_candidates(gh: GitHub, upstream: str, up_dir: Path, known: set[str],
-                      seeds: int = 24, max_queries: int = 3, log=lambda *_: None) -> list[str]:
+                      seeds: int = 24, max_queries: int = 8, log=lambda *_: None) -> list[str]:
     """Repos outside the fork network that contain distinctive upstream code, most hits first.
 
-    Seeds are OR-grouped into a few code-search queries; the client paces them ~6.5 s apart.
+    Each seed is its own code-search query; the client paces them ~6.5 s apart.
     """
     owner, name = upstream.split("/")
     hits: Counter[str] = Counter()

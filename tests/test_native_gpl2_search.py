@@ -264,16 +264,18 @@ class Gpl2VariantTests(Tmp):
 
 
 class SearchQueryTests(Tmp):
-    def test_queries_group_seeds_within_github_limits(self):
+    def test_queries_hold_one_seed_each_within_github_limits(self):
         seeds = [f"distinctive_symbol_{i:02d}_value" for i in range(20)]
         qs = F.build_search_queries(seeds, max_queries=3)
         self.assertEqual(len(qs), 3)
-        for q in qs:
-            self.assertLessEqual(len(q), F.SEARCH_MAX_LEN)
-            self.assertLessEqual(len(re.findall(r"\b(?:AND|OR|NOT)\b", q)), F.SEARCH_MAX_OPS)
-        self.assertEqual(qs[0].split(" OR ")[0], '"distinctive_symbol_00_value"')
-        long = ["x" * 120 + str(i) for i in range(4)]
-        self.assertTrue(all(len(q) <= 256 for q in F.build_search_queries(long, max_queries=10)))
+        self.assertEqual(qs[0], '"distinctive_symbol_00_value"')
+        self.assertEqual(F.build_search_queries(["x" * F.SEARCH_MAX_LEN]), [])
+
+    def test_seeds_are_literals_not_the_code_between_them(self):
+        src = ('// don\'t pair this "quote with code\n'
+               'auto s = L"Found " + second.filename().wstring() + L" beside the proxy loader";\n')
+        seeds = F.extract_seeds(self.make("q", {"a.cpp": src}), limit=50)
+        self.assertEqual(seeds, [" beside the proxy loader"])
 
     def test_generic_and_project_name_seeds_are_dropped(self):
         seeds = ["isinstance", "addEventListener", "NotImplementedError", "AcmeCalcEngine", "acme_calc_total",
@@ -348,14 +350,14 @@ class PacerTests(unittest.TestCase):
         got = discovery.search_candidates(Stub(), "janedoe/acmecalc", up, known={"known/fork"})
         self.assertEqual(got, ["evil/copy"])
 
-    def test_discovery_uses_grouped_paced_queries(self):
+    def test_discovery_uses_paced_single_seed_queries(self):
         fake = FakeGitHub(world())
         pacer = Pacer(CODE_SEARCH_INTERVAL)
         res = discovery.scan(self.gh(pacer, fake), self.st, "janedoe/acmecalc", log=lambda *_: None)
-        self.assertIn("evilcorp/zencalc", {r["repo"] for r in res}, "rebrand still found via grouped code search")
+        self.assertIn("evilcorp/zencalc", {r["repo"] for r in res}, "rebrand still found via code search")
         code_qs = [q for q in fake.search_queries if " in:" not in q]
-        self.assertTrue(1 <= len(code_qs) <= 3, code_qs)
-        self.assertTrue(any(" OR " in q for q in code_qs), code_qs)
+        self.assertTrue(1 < len(code_qs) <= 8, code_qs)
+        self.assertFalse(any(" OR " in q for q in code_qs), code_qs)
         self.assertFalse(any(n in q.lower() for q in code_qs for n in ("acmecalc", "janedoe")), code_qs)
         self.assertEqual(self.clock.sleeps.count(6.5), len(code_qs) - 1)
         self.assertEqual(self.st.scanned(), ["janedoe/acmecalc"])
