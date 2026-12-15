@@ -130,6 +130,7 @@ def scan(gh: GitHub, store: Store, upstream: str, depth: int = 3, search: bool =
             for c in cands:
                 if r := _safe_eval(gh, store, upstream, up_dir, up_fp, c, work, None, False, log):
                     results.append(r)
+    store.add_audit(upstream, upstream, None, [])  # marks the scan done, so clean upstreams still get a report
     return results
 
 

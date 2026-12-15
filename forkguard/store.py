@@ -140,6 +140,10 @@ class Store:
             "SELECT * FROM audits WHERE repo=? ORDER BY created_at DESC, id DESC", (repo,))]
 
 
+    def scanned(self) -> list[str]:
+        """Upstreams with a completed scan (a self-audit row), including clean ones with no derivatives."""
+        return [r[0] for r in self.db.execute("SELECT DISTINCT repo FROM audits WHERE repo = upstream ORDER BY repo")]
+
     def latest_audit(self, repo: str, upstream: str) -> dict | None:
         return next((a for a in self.audits(repo) if a["upstream"] == upstream), None)
 

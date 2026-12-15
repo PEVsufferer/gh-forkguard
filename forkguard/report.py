@@ -23,7 +23,7 @@ FIX = {
 def roots(store: Store) -> list[str]:
     edges = store.all_edges()
     children = {e["child"] for e in edges}
-    return sorted({e["parent"] for e in edges} - children)
+    return sorted(({e["parent"] for e in edges} - children) | set(store.scanned()))
 
 
 def lineage(store: Store, root: str) -> list[dict]:

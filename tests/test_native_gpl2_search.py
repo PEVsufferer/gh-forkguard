@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from forkguard import compliance as C
-from forkguard import discovery
+from forkguard import discovery, report
 from forkguard import fingerprint as F
 from forkguard.github_api import CODE_SEARCH_INTERVAL, GitHub, Pacer
 from forkguard.store import Store
@@ -358,6 +358,12 @@ class PacerTests(unittest.TestCase):
         self.assertTrue(any(" OR " in q for q in code_qs), code_qs)
         self.assertFalse(any(n in q.lower() for q in code_qs for n in ("acmecalc", "janedoe")), code_qs)
         self.assertEqual(self.clock.sleeps.count(6.5), len(code_qs) - 1)
+        self.assertEqual(self.st.scanned(), ["janedoe/acmecalc"])
+
+    def test_clean_scan_is_still_reported(self):
+        self.st.add_audit("solo/clean", "solo/clean", None, [])
+        self.assertEqual(report.roots(self.st), ["solo/clean"])
+        self.assertEqual(report.collect(self.st, "solo/clean")["derivatives"], [])
 
 
 if __name__ == "__main__":
