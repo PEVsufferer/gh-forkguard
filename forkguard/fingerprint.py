@@ -2,6 +2,7 @@
 """Ancestry confidence scoring (0-100) between an upstream repo and a candidate fork."""
 from __future__ import annotations
 
+import builtins
 import hashlib
 import math
 import os
@@ -25,7 +26,8 @@ MIN_BYTES = 32
 
 LANG_BY_EXT = {
     ".py": "py", ".pyi": "py",
-    ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hh": "c",
+    ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hxx": "c", ".hh": "c",
+    ".cs": "cs",
     ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "js", ".tsx": "js", ".mts": "js",
     ".rs": "rs",
 }
@@ -36,7 +38,17 @@ KEYWORDS = {
     "c": set("""auto break case char const continue default do double else enum extern float for goto if
         inline int long register return short signed sizeof static struct switch typedef union unsigned void
         volatile while bool class namespace template typename public private protected virtual override new
-        delete this try catch throw using nullptr include define ifdef ifndef endif""".split()),
+        delete this try catch throw using nullptr include define ifdef ifndef endif constexpr consteval
+        constinit noexcept static_cast dynamic_cast reinterpret_cast const_cast operator friend explicit
+        mutable decltype final concept requires co_await co_return co_yield alignas alignof thread_local
+        static_assert export import module""".split()),
+    "cs": set("""abstract as base bool break byte case catch char checked class const continue decimal default
+        delegate do double else enum event explicit extern false finally fixed float for foreach goto if
+        implicit in int interface internal is lock long namespace new null object operator out override params
+        private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct
+        switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while
+        var async await dynamic get set init value yield record where partial nameof when not and or with
+        required file global""".split()),
     "js": set("""break case catch class const continue debugger default delete do else export extends finally
         for function if import in instanceof let new return super switch this throw try typeof var void while
         with yield async await of null undefined true false interface type enum implements readonly""".split()),
@@ -56,8 +68,16 @@ _LEXERS = {
     ),
     "c": re.compile(
         r"(?P<com>//[^\n]*|/\*[\s\S]*?\*/)"
-        r"|(?P<str>[LuU8]{0,2}(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
+        r"|(?P<str>[LuU8]{0,2}(?:R\"(?P<d>[^()\\\s]{0,16})\([\s\S]*?\)(?P=d)\""  # C++11 raw string
+        r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
         rf"|(?P<num>{_NUM})|(?P<id>{_ID})|(?P<op>{_OP})"
+    ),
+    "cs": re.compile(
+        r"(?P<com>//[^\n]*|/\*[\s\S]*?\*/)"
+        r"|(?P<str>\$*\"\"\"[\s\S]*?\"\"\""            # raw string literal (C# 11)
+        r"|(?:\$@|@\$|@)\"(?:\"\"|[^\"])*\""         # verbatim, "" escapes
+        r"|\$?\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])+')"
+        rf"|(?P<num>{_NUM})|(?P<id>@?[A-Za-z_]\w*)|(?P<op>{_OP})"
     ),
     "js": re.compile(
         r"(?P<com>//[^\n]*|/\*[\s\S]*?\*/)"
@@ -245,6 +265,52 @@ def extract_seeds(root: str | Path, limit: int = 20, exclude: tuple[str, ...] = 
 
     cands = [s for s in seen if seen[s] <= 3 and not any(x in s.lower() for x in excl) and len(set(s)) > 5]
     return sorted(cands, key=lambda s: (-rank(s), s))[:limit]
+
+
+
+# Long identifiers/strings common to unrelated codebases; matching them in code search only adds noise.
+GENERIC_SEEDS = {g.lower() for g in dir(builtins) if len(g) >= 10} | set("""
+    addeventlistener removeeventlistener queryselector queryselectorall getelementbyid createelement
+    appendchild textcontent innerhtml preventdefault stoppropagation hasownproperty constructor prototype
+    staticmethod classmethod dataclass abstractmethod setuptools unittest assertequal assertraises
+    assertisnone assertin settimeout setinterval cleartimeout jsonstringify parseint stringbuilder
+    tostring ienumerable cancellationtoken configureawait argumentexception invalidoperationexception
+    notimplementedexception argumentnullexception system.collections.generic unique_ptr shared_ptr
+    make_unique make_shared std::string std::vector std::move size_type value_type const_iterator
+    emplace_back nullptr_t uint32_t uint64_t int32_t int64_t
+    """.split())
+SEARCH_MAX_LEN = 256   # GitHub search: query length limit
+SEARCH_MAX_OPS = 5     # GitHub search: at most five AND/OR/NOT operators
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def build_search_queries(seeds: list[str], exclude: tuple[str, ...] = (), max_queries: int = 3) -> list[str]:
+    """Group extract_seeds() output into OR-ed /search/code queries within GitHub's query limits.
+
+    Drops generic tokens and anything containing an excluded name (owner, project) in any
+    spelling ("acme-calc", "AcmeCalc", "acme_calc"), because a rebrander would have replaced those.
+    """
+    excl = [x for x in map(_squash, exclude) if len(x) >= 3]
+    terms = []
+    for seed in seeds:
+        t = " ".join(seed.split())
+        if ('"' in t or "\\" in t or t.lower() in GENERIC_SEEDS or len(_squash(t)) < 8
+                or any(x in _squash(t) for x in excl) or len(t) + 2 > SEARCH_MAX_LEN):
+            continue
+        terms.append(f'"{t}"')
+    queries: list[list[str]] = []
+    for t in terms:
+        q = queries[-1] if queries else None
+        if q is None or len(q) > SEARCH_MAX_OPS or len(" OR ".join(q + [t])) > SEARCH_MAX_LEN:
+            if len(queries) == max_queries:
+                break
+            queries.append([t])
+        else:
+            q.append(t)
+    return [" OR ".join(q) for q in queries]
 
 
 def pack_winnow(h: set[int]) -> bytes:

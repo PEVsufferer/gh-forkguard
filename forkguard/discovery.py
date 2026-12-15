@@ -48,16 +48,20 @@ def crawl_forks(gh: GitHub, full: str, max_depth: int = 3, limit: int = 500) -> 
 
 
 def search_candidates(gh: GitHub, upstream: str, up_dir: Path, known: set[str],
-                      seeds: int = 8, log=lambda *_: None) -> list[str]:
-    """Repos outside the fork network that contain distinctive upstream code, most hits first."""
+                      seeds: int = 24, max_queries: int = 3, log=lambda *_: None) -> list[str]:
+    """Repos outside the fork network that contain distinctive upstream code, most hits first.
+
+    Seeds are OR-grouped into a few code-search queries; the client paces them ~6.5 s apart.
+    """
     owner, name = upstream.split("/")
     hits: Counter[str] = Counter()
-    for seed in fp.extract_seeds(up_dir, limit=seeds, exclude=(owner, name)):
+    seed_list = fp.extract_seeds(up_dir, limit=seeds, exclude=(owner, name))
+    for q in fp.build_search_queries(seed_list, exclude=(owner, name), max_queries=max_queries):
         try:
-            for item in gh.search_code(f'"{seed}"'):
+            for item in gh.search_code(q):
                 hits[item["repository"]["full_name"]] += 1
         except GitHubError as e:
-            log(f"code search skipped for {seed!r}: {e}")
+            log(f"code search skipped for {q!r}: {e}")
     try:  # ZIP-inits often keep the name; rebrands are caught by the code seeds above
         for r in gh.search_repos(f"{name} in:name,description,readme fork:false"):
             hits[r["full_name"]] += 1

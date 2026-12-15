@@ -11,6 +11,7 @@ FIX = {
     "license_removed": "Restore the upstream LICENSE file unchanged.",
     "license_altered": "Restore the original license text; do not edit it.",
     "license_downgrade": "Distribute the derived work under the upstream license (or a compatible one).",
+    "license_incompatible": "Distribute under the upstream's exact GPL version; GPL-2.0-only and GPL-3.0 cannot be relabelled as each other.",
     "relicensed": "Keep the upstream license notice alongside your own license.",
     "manifest_license_changed": "Declare the upstream license in your package manifest.",
     "copyright_stripped": "Restore the original copyright headers in derived source files.",

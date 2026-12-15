@@ -15,7 +15,9 @@ python -m forkguard ui [--port 8765] [--no-open]     # local dashboard
 ```
 
 State lives in a SQLite file (`--db`, default `forkguard.db`, or `FORKGUARD_DB`). Re-runs revalidate
-API responses with `If-None-Match`, so unchanged data costs no rate limit. Blobs are cached by SHA,
+API responses with `If-None-Match`, so unchanged data costs no rate limit. Code search groups
+distinctive upstream seeds into a few OR queries spaced 6.5 s apart, which stays under GitHub's
+limit of 10 code searches per minute. Blobs are cached by SHA,
 which means a fork's unchanged files are downloaded once.
 
 `report -o DIR` writes `report.md`, `report.json` and `notices/<owner>__<repo>.txt`, one plain-text
@@ -27,9 +29,10 @@ compliance notice for each repository with violations.
 |---|---|
 | Shared commit or root-tree SHA → 100 | `fingerprint.score` |
 | Byte-identical files, weighted by size × entropy, boilerplate ignored | `fingerprint.exact_overlap` |
-| Token-normalized k-gram winnowing (Python, C/C++, JS/TS, Rust); survives renames, reformatting and comment stripping | `fingerprint.winnow_overlap` |
+| Token-normalized k-gram winnowing (Python, C/C++ incl. headers, C#, JS/TS, Rust); survives renames, reformatting and comment stripping | `fingerprint.winnow_overlap` |
 | Directory/file topology | `fingerprint.topology_similarity` |
-| LICENSE removed/altered/relicensed, manifest license and authors, stripped copyright headers, missing attribution | `compliance.audit` |
+| LICENSE removed/altered/relicensed, manifest license and authors (`pyproject.toml`, `package.json`, `Cargo.toml`, `CMakeLists.txt`, `*.vcxproj`), stripped copyright headers, missing attribution | `compliance.audit` |
+| `GPL-2.0-only` vs `GPL-2.0-or-later` from SPDX tags or the "any later version" preamble (strictly `-only` when neither is present); relabelling between GPL-2.0-only and GPL-3.0 is a `license_incompatible` error | `compliance.audit` |
 
 Derivative types: `fork` (GitHub fork network), `detached` (shares git history but isn't linked),
 `zip-init` (mostly byte-identical files, fresh history) and `rebrand` (matches only after normalization).

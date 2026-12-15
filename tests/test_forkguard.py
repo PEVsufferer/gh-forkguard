@@ -148,7 +148,7 @@ class ComplianceTests(Base):
         gpl_fork = self.make("gplfork", {"LICENSE": UPSTREAM["LICENSE"] + "\nCopyright (c) 2025 Evil Corp\n",
                                          "a.py": "# Copyright (c) 2025 Evil Corp\nx = 1\n"})
         self.assertEqual(self.kinds(C.audit(mit_up, gpl_fork), "error"), set())
-        f = C._relicense("GPL-2.0", "GPL-3.0", "LICENSE")
+        f = C._relicense("GPL-2.0-or-later", "GPL-3.0", "LICENSE")
         self.assertEqual(f.severity, "info")
 
     def test_identify_and_normalize(self):

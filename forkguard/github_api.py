@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,6 +19,26 @@ from .store import Store
 
 API = "https://api.github.com"
 MAX_BACKOFF = 900
+CODE_SEARCH_INTERVAL = 6.5  # authenticated /search/code allows 10 requests/minute
+
+
+class Pacer:
+    """Minimum spacing between requests. Holds its lock while sleeping, so concurrent callers queue."""
+
+    def __init__(self, interval: float):
+        self.interval, self.last, self.lock = interval, None, threading.Lock()
+
+    def wait(self, now, sleep) -> None:
+        with self.lock:
+            t = now()
+            if self.last is not None and (d := self.last + self.interval - t) > 0:
+                sleep(d)
+                t += d
+            self.last = t
+
+
+# Shared by every client in the process: dashboard jobs run concurrently but share one rate limit.
+CODE_SEARCH_PACER = Pacer(CODE_SEARCH_INTERVAL)
 
 
 class GitHubError(Exception):
@@ -41,10 +62,12 @@ def safe_relpath(path: str) -> str | None:
 
 class GitHub:
     def __init__(self, store: Store, token: str | None = None, base: str = API,
-                 opener=urllib.request.urlopen, sleep=time.sleep, now=time.time, max_retries: int = 5):
+                 opener=urllib.request.urlopen, sleep=time.sleep, now=time.time, max_retries: int = 5,
+                 code_search_pacer: Pacer | None = None):
         self.store, self.base = store, base.rstrip("/")
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN")
         self.opener, self.sleep, self.now, self.max_retries = opener, sleep, now, max_retries
+        self.code_search_pacer = code_search_pacer or CODE_SEARCH_PACER
 
     # --- transport ---
     def _url(self, path: str, params: dict | None = None) -> str:
@@ -73,7 +96,10 @@ class GitHub:
             hdrs["Authorization"] = f"Bearer {self.token}"
         if etag:
             hdrs["If-None-Match"] = etag
+        paced = urllib.parse.urlsplit(url).path.endswith("/search/code")
         for attempt in range(self.max_retries + 1):
+            if paced:  # every attempt counts against the limit, retries included
+                self.code_search_pacer.wait(self.now, self.sleep)
             try:
                 with self.opener(urllib.request.Request(url, headers=hdrs), timeout=30) as r:
                     return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()

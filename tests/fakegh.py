@@ -5,6 +5,7 @@ import email.message
 import hashlib
 import io
 import json
+import re
 import urllib.error
 import urllib.parse
 
@@ -44,6 +45,7 @@ class FakeGitHub:
     def __init__(self, repos, page_cap=100):
         self.repos, self.page_cap = repos, page_cap
         self.requests = []      # (url, headers) seen
+        self.search_queries = []  # raw q= of each search request
         self.not_modified = 0
 
     def __call__(self, req, timeout=None):
@@ -87,10 +89,12 @@ class FakeGitHub:
 
     def route(self, parts, q, path):
         if parts[0] == "search":
+            self.search_queries.append(q["q"])
             needle = q["q"].split(" in:")[0].strip('"').lower()
-            if parts[1] == "code":
+            if parts[1] == "code":  # '"a" OR "b"': a hit on any quoted term
+                terms = [t.lower() for t in re.findall(r'"([^"]+)"', q["q"])] or [needle]
                 hits = [{"repository": {"full_name": f}} for f, r in self.repos.items()
-                        if any(needle in t.lower() for t in r["files"].values())]
+                        if any(n in t.lower() for t in r["files"].values() for n in terms)]
             else:
                 hits = [self.meta(f) for f, r in self.repos.items() if needle in f.lower() and not r.get("fork_of")]
             return 200, {"total_count": len(hits), "items": hits}, {}

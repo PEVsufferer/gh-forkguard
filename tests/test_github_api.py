@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from forkguard.github_api import GitHub, GitHubError, parse_link, safe_relpath
+from forkguard.github_api import CODE_SEARCH_INTERVAL, GitHub, GitHubError, Pacer, parse_link, safe_relpath
 from forkguard.store import Store
 from tests.fakegh import BASE, FakeGitHub, Resp, world
 
@@ -93,7 +93,7 @@ class GitHubClientTests(unittest.TestCase):
         msg = b'{"message": "You have exceeded a secondary rate limit."}'
         op = Scripted(http_error(403, {"retry-after": "7"}, msg), http_error(403, {}, msg),
                       http_error(429), ok([]))
-        gh = GitHub(self.st, base=BASE, opener=op, sleep=self.sleeps.append)
+        gh = GitHub(self.st, base=BASE, opener=op, sleep=self.sleeps.append, code_search_pacer=Pacer(0))
         self.assertEqual(gh.get("/search/code"), [])
         self.assertEqual(self.sleeps, [7.0, 120, 240])
 
